@@ -1,25 +1,10 @@
 #pragma once
 #include <Arduino.h>
 
-// =====================================================================
-// Rover GUI link configuration
-//
-// The same dashboard (HTML/JS served from web_server.cpp) can be fed by
-// two different transports, selected at build time with ROVER_LINK_MODE:
-//
-//   LINK_MODE_LOCAL        This board reads/simulates the sensors itself
-//                           and hosts the WiFi AP + web dashboard directly.
-//                           (default, matches a single-board rover)
-//   LINK_MODE_ESPNOW_ROVER This board reads the sensors and only pushes
-//                           telemetry over ESP-NOW; it does not run a web
-//                           server (saves power, no AP needed on the rover).
-//   LINK_MODE_ESPNOW_BASE  This board has no sensors; it receives ESP-NOW
-//                           telemetry packets from the rover and re-serves
-//                           the exact same dashboard over its own WiFi AP.
-// =====================================================================
-#define LINK_MODE_LOCAL        0
-#define LINK_MODE_ESPNOW_ROVER 1
-#define LINK_MODE_ESPNOW_BASE  2
+// Build-time link profile, selected with ROVER_LINK_MODE (see src/espnow_link/README.md).
+#define LINK_MODE_LOCAL        0 // single board: sensors, WiFi AP and dashboard (default)
+#define LINK_MODE_ESPNOW_ROVER 1 // rover: sensors and motors, telemetry over ESP-NOW, no web server
+#define LINK_MODE_ESPNOW_BASE  2 // base: no sensors, serves the dashboard from ESP-NOW telemetry
 
 #ifndef ROVER_LINK_MODE
 #define ROVER_LINK_MODE LINK_MODE_LOCAL

@@ -10,6 +10,7 @@ solo retransmite el snapshot.
 |---|---|
 | `/control?mode=CAMERA` | Selecciona seguimiento de AprilTag. |
 | `/control?mode=LANDMARK&landmark=TOP_RIGHT` | Selecciona un destino válido. |
+| `/control?mode=LANDMARK&landmark=SQUARE` | Trayectoria relativa `SQUARE` o `CIRCLE` (una vuelta). |
 | `/control?cmd=start` | Solicita START después del handshake READY. |
 | `/control?cmd=idle` | Detiene y vuelve a estado IDLE. |
 | `/control?cmd=resetPose` | Reinicia odometría local. |
@@ -21,7 +22,7 @@ a la placa rover por ESP-NOW. En local se aplican directamente al estado compart
 
 ## Dashboard
 
-La tarjeta de control ofrece `CAMERA` o `LANDMARK`, los cinco landmarks exactos y
-botones `START`/`IDLE`. La vista de visión muestra `tracking`, `target`, `tag_x`,
+La tarjeta de control ofrece `CAMERA` o `LANDMARK`, los cinco landmarks exactos,
+las trayectorias `SQUARE`/`CIRCLE` y botones `START`/`IDLE`. La vista de visión muestra `tracking`, `target`, `tag_x`,
 `tag_y` y `arrived`; no usa detecciones simuladas. Las RPM medidas/setpoint y el
 trail de odometría continúan actualizándose por el mismo WebSocket.

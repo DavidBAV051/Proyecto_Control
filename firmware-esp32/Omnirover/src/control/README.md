@@ -6,7 +6,9 @@ o desde ESP-NOW.
 ## Estado compartido
 
 - `mode`: `CAMERA` o `LANDMARK`.
-- `landmark`: `TOP_RIGHT`, `TOP_LEFT`, `DOWN_RIGHT`, `DOWN_LEFT` o `CENTER`.
+- `landmark`: `TOP_RIGHT`, `TOP_LEFT`, `DOWN_RIGHT`, `DOWN_LEFT`, `CENTER`, o las
+  trayectorias relativas `SQUARE` / `CIRCLE` (viajan en el mismo campo `landmark`
+  del `MODE` UART; `follow_controller.py` las ejecuta una sola vez y se detiene).
 - `modeRevision`: permite que `main.cpp` envíe un único `MODE` por selección.
 - `idleRevision`: permite reenviar IDLE aunque el rover ya esté detenido.
 - `running`: el usuario dio START; el motor no se activa hasta que UART confirme READY.

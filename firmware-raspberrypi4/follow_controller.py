@@ -64,21 +64,43 @@ LANDMARKS: dict[str, tuple[float, float, float]] = {
     "DOWN_LEFT":  (-1.5, -1.5, 0.0),
 }
 LANDMARK_KEYS = ("TOP_RIGHT", "TOP_LEFT", "DOWN_RIGHT", "DOWN_LEFT", "CENTER")
-KP_LANDMARK = _cfg("KP_LANDMARK", 0.5)
-V_MAX_LANDMARK_MPS = min(_cfg("V_MAX_LANDMARK_MPS", 0.10), V_MAX_MPS)
-V_MIN_LANDMARK_MPS = _cfg("V_MIN_LANDMARK_MPS", 0.03)
-LANDMARK_ACCEL_MPS2 = _cfg("LANDMARK_ACCEL_MPS2", 0.08)
-LANDMARK_DECEL_MPS2 = _cfg("LANDMARK_DECEL_MPS2", 0.08)
-LANDMARK_ALPHA_RAD_S2 = _cfg("LANDMARK_ALPHA_RAD_S2", 0.8)
-KP_THETA = _cfg("KP_THETA", 2.0)
-KI_THETA = _cfg("KI_THETA", 0.8)
-WZ_I_MAX_RAD_S = _cfg("WZ_I_MAX_RAD_S", 0.15)
-WZ_MAX_RAD_S = _cfg("WZ_MAX_RAD_S", 0.5)
+# Trayectorias del modo LANDMARK; viajan en el campo "landmark" de SAOAH_UART_V2.
+TRAJECTORY_NAMES = ("SQUARE", "CIRCLE")
+LANDMARK_OPTIONS = tuple(LANDMARKS) + TRAJECTORY_NAMES
+# Trayectorias RELATIVAS a la pose al iniciar START; después de una sola vuelta se detienen.
+SQUARE_SIDE_M = float(_cfg("SQUARE_SIDE_M", 0.60))
+CIRCLE_RADIUS_M = float(_cfg("CIRCLE_RADIUS_M", 0.35))
+CIRCLE_SPEED_MPS = float(_cfg("CIRCLE_SPEED_MPS", 0.08))
+CIRCLE_MAX_TRACK_ERROR_M = float(_cfg("CIRCLE_MAX_TRACK_ERROR_M", 0.45))
+CIRCLE_TRACK_ERROR_HOLD_S = float(_cfg("CIRCLE_TRACK_ERROR_HOLD_S", 0.8))
+CIRCLE_RETURN_TIMEOUT_S = float(_cfg("CIRCLE_RETURN_TIMEOUT_S", 30.0))
+if not (0.1 <= SQUARE_SIDE_M <= 3.0 and 0.1 <= CIRCLE_RADIUS_M <= 1.5
+        and 0.01 <= CIRCLE_SPEED_MPS <= V_MAX_MPS):
+    raise SystemExit("SQUARE_SIDE_M, CIRCLE_RADIUS_M y CIRCLE_SPEED_MPS fuera de límites seguros")
+# LANDMARK: ley discreta de retroalimentación del error (sólo posición); no interviene en CAMERA.
+KP_LANDMARK = _cfg("KP_LANDMARK", 0.50)           # [1/s], dinámica de error de X e Y
+V_MAX_LANDMARK_MPS = min(_cfg("V_MAX_LANDMARK_MPS", 0.15), V_MAX_MPS)
+V_MIN_LANDMARK_MPS = _cfg("V_MIN_LANDMARK_MPS", 0.0)  # 0 = sin mínimo: evita oscilar al llegar
+LANDMARK_ACCEL_MPS2 = _cfg("LANDMARK_ACCEL_MPS2", 0.20)
+LANDMARK_DECEL_MPS2 = _cfg("LANDMARK_DECEL_MPS2", 0.25)
+LANDMARK_ALPHA_RAD_S2 = _cfg("LANDMARK_ALPHA_RAD_S2", 0.60)
+KP_THETA = _cfg("KP_THETA", 2.0)                  # [1/s], dinámica angular de error
+KI_THETA = _cfg("KI_THETA", 0.8)                  # legado; ley LANDMARK no utiliza integral
+WZ_I_MAX_RAD_S = _cfg("WZ_I_MAX_RAD_S", 0.15)    # legado; CAMERA no depende de estos parámetros
+WZ_MAX_RAD_S = _cfg("WZ_MAX_RAD_S", 0.25)
 HEADING_DEADBAND_RAD = _cfg("HEADING_DEADBAND_RAD", 0.005)
-LANDMARK_TOL_M = _cfg("LANDMARK_TOL_M", 0.02)
-LANDMARK_RELEASE_M = _cfg("LANDMARK_RELEASE_M", 0.04)
-THETA_TOL_RAD = _cfg("THETA_TOL_RAD", 0.02)
-THETA_RELEASE_RAD = _cfg("THETA_RELEASE_RAD", 0.05)
+LANDMARK_TOL_M = _cfg("LANDMARK_TOL_M", 0.04)
+LANDMARK_RELEASE_M = _cfg("LANDMARK_RELEASE_M", 0.07)
+THETA_TOL_RAD = _cfg("THETA_TOL_RAD", 0.05)      # aprox. 2.9°
+THETA_RELEASE_RAD = _cfg("THETA_RELEASE_RAD", 0.10)
+# Signos exclusivos de LANDMARK si el montaje real difiere de la documentación ESP32.
+# Valores por defecto: velocidades adelante, derecha y yaw horario POSITIVOS.
+LANDMARK_SIGN_FWD = float(_cfg("LANDMARK_SIGN_FWD", 1.0))
+LANDMARK_SIGN_RIGHT = float(_cfg("LANDMARK_SIGN_RIGHT", 1.0))
+LANDMARK_SIGN_YAW_CW = float(_cfg("LANDMARK_SIGN_YAW_CW", 1.0))
+for _lm_sign in (LANDMARK_SIGN_FWD, LANDMARK_SIGN_RIGHT, LANDMARK_SIGN_YAW_CW):
+    if _lm_sign not in (-1.0, 1.0):
+        raise SystemExit("LANDMARK_SIGN_FWD/RIGHT/YAW_CW deben valer +1 o -1")
 LANDMARK_DIVERGE_M = _cfg("LANDMARK_DIVERGE_M", 0.30)
 HEADING_DIVERGE_RAD = _cfg("HEADING_DIVERGE_RAD", 0.40)
 POSE_TIMEOUT_S = _cfg("POSE_TIMEOUT_S", 0.5)
@@ -250,6 +272,49 @@ def heading_rate(heading_err: float, wz_i: float = 0.0) -> float:
     return clamp(wz, -WZ_MAX_RAD_S, WZ_MAX_RAD_S)
 
 
+def discrete_error_gain(k_cont: float, dt: float) -> float:
+    """Discretización exacta de e_dot=-K*e bajo una velocidad de mando constante.
+
+    Devuelve (1 - exp(-K*dt))/dt en 1/s, con K en 1/s y dt en s; 0 si alguno no es positivo.
+    """
+    if dt <= 0.0 or k_cont <= 0.0:
+        return 0.0
+    return -math.expm1(-k_cont * dt) / dt
+
+
+def landmark_body_from_world(xdot: float, ydot: float, theta_cw: float) -> tuple[float, float]:
+    """Inversa de la rotación de la ESP32: theta=0 apunta a +Y, theta+ horario.
+
+    Convierte la velocidad mundial (xdot, ydot) en (adelante, derecha) del rover, en m/s.
+    """
+    s, c = math.sin(theta_cw), math.cos(theta_cw)
+    forward = s * xdot + c * ydot
+    right = c * xdot - s * ydot
+    return forward, right
+
+
+def landmark_wheels(forward: float, right: float,
+                    yaw_cw: float) -> tuple[float, float, float, list[float]]:
+    """Jacobiana mecanum LANDMARK (FL, FR, BL, BR), SIN afectar CAMERA.
+
+    forward y right en m/s (derecha +), yaw_cw en rad/s (horario +); devuelve el mando escalado
+    y las ruedas en rad/s. WZ_WHEEL_SIGNS describe giro antihorario, por eso se usa -yaw_cw.
+    """
+    f = LANDMARK_SIGN_FWD * forward
+    rgt = LANDMARK_SIGN_RIGHT * right
+    turn_ccw = -LANDMARK_SIGN_YAW_CW * yaw_cw
+    r = WHEEL_RADIUS_M
+    k = MECANUM_LX_M + MECANUM_LY_M
+    base = (f + rgt, f - rgt, f - rgt, f + rgt)
+    wheels = [(b + s * k * turn_ccw) / r for b, s in zip(base, WZ_WHEEL_SIGNS)]
+    peak = max(abs(w) for w in wheels)
+    if peak > WHEEL_MAX_RAD_S:
+        scale = WHEEL_MAX_RAD_S / peak
+        forward, right, yaw_cw = forward * scale, right * scale, yaw_cw * scale
+        wheels = [w * scale for w in wheels]
+    return forward, right, yaw_cw, wheels
+
+
 class LateralOdomFix:
     def __init__(self) -> None:
         self.reset()
@@ -273,37 +338,50 @@ class LateralOdomFix:
 
 
 def landmark_reference(pose: Pose, goal: tuple[float, float, float], arrived_before: bool,
-                       wz_i: float = 0.0) -> LandmarkCommand:
-    gx, gy, gth = goal
-    th = pose.theta
-    dx_world = gx - pose.x
-    dy_world = gy - pose.y
-    dist = math.hypot(dx_world, dy_world)
-    heading_err = wrap_to_pi(gth - th)
-    tol_pos = LANDMARK_RELEASE_M if arrived_before else LANDMARK_TOL_M
-    tol_th = THETA_RELEASE_RAD if arrived_before else THETA_TOL_RAD
-    if dist <= tol_pos and abs(heading_err) <= tol_th:
-        return LandmarkCommand(0.0, 0.0, 0.0, [0.0] * 4, dx_world, dy_world, dist,
-                               heading_err, True)
-    ex_body, ey_body = world_to_body(dx_world, dy_world, th)
-    vx_body = KP_LANDMARK * ex_body
-    vy_body = KP_LANDMARK * ey_body
-    speed = math.hypot(vx_body, vy_body)
-    if speed > V_MAX_LANDMARK_MPS:
-        k = V_MAX_LANDMARK_MPS / speed
-        vx_body, vy_body = vx_body * k, vy_body * k
-    elif dist > LANDMARK_TOL_M and 1e-9 < speed < V_MIN_LANDMARK_MPS:
-        k = V_MIN_LANDMARK_MPS / speed
-        vx_body, vy_body = vx_body * k, vy_body * k
-    if abs(vx_body) < MOTION_DEADBAND_MPS:
-        vx_body = 0.0
-    if abs(vy_body) < MOTION_DEADBAND_MPS:
-        vy_body = 0.0
-    wz = heading_rate(heading_err, wz_i)
-    vx_body, vy_body, wz, wheels = body_to_wheels(vx_body, vy_body, wz)
-    return LandmarkCommand(vx_body, vy_body, wz, wheels, dx_world, dy_world, dist,
-                           heading_err, False)
+                       wz_i: float = 0.0, *, dt: float = 1.0 / CONTROL_HZ,
+                       goal_rate: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                       allow_arrival: bool = True) -> LandmarkCommand:
+    """Control LANDMARK discreto según e=r-q y e[k+1]=exp(-K*Ts)e[k].
 
+    pose y goal en (m, m, rad); goal_rate es la derivada de la referencia (0 si es fija).
+    `wz_i` no se usa: se conserva sólo por compatibilidad de firma.
+    """
+    gx, gy, gth = goal
+    dx_world, dy_world = gx - pose.x, gy - pose.y
+    dist = math.hypot(dx_world, dy_world)
+    heading_err = wrap_to_pi(gth - pose.theta)
+    pos_tol = LANDMARK_RELEASE_M if arrived_before else LANDMARK_TOL_M
+    th_tol = THETA_RELEASE_RAD if arrived_before else THETA_TOL_RAD
+    if allow_arrival and dist <= pos_tol and abs(heading_err) <= th_tol:
+        return LandmarkCommand(0.0, 0.0, 0.0, [0.0] * 4,
+                               dx_world, dy_world, dist, heading_err, True)
+
+    # Velocidad mundial = derivada de referencia + corrección; e=r-q -> e_dot=-K*e estable, NO +K*e.
+    g_xy = discrete_error_gain(KP_LANDMARK, dt)
+    xdot_cmd = goal_rate[0] + g_xy * dx_world
+    ydot_cmd = goal_rate[1] + g_xy * dy_world
+    speed = math.hypot(xdot_cmd, ydot_cmd)
+    if speed > V_MAX_LANDMARK_MPS:
+        scale = V_MAX_LANDMARK_MPS / speed
+        xdot_cmd, ydot_cmd = xdot_cmd * scale, ydot_cmd * scale
+    elif V_MIN_LANDMARK_MPS > 0 and dist > pos_tol and 1e-9 < speed < V_MIN_LANDMARK_MPS:
+        scale = V_MIN_LANDMARK_MPS / speed
+        xdot_cmd, ydot_cmd = xdot_cmd * scale, ydot_cmd * scale
+
+    forward, right = landmark_body_from_world(xdot_cmd, ydot_cmd, pose.theta)
+    if abs(forward) < MOTION_DEADBAND_MPS:
+        forward = 0.0
+    if abs(right) < MOTION_DEADBAND_MPS:
+        right = 0.0
+    g_th = discrete_error_gain(KP_THETA, dt)
+    yaw_cw = clamp(goal_rate[2] + g_th * heading_err,
+                   -WZ_MAX_RAD_S, WZ_MAX_RAD_S)
+    if abs(heading_err) <= THETA_TOL_RAD and abs(goal_rate[2]) < 1e-9:
+        yaw_cw = 0.0
+
+    forward, right, yaw_cw, wheels = landmark_wheels(forward, right, yaw_cw)
+    return LandmarkCommand(forward, right, yaw_cw, wheels, dx_world, dy_world,
+                           dist, heading_err, False)
 
 @dataclass
 class ControlOutput:
@@ -360,6 +438,95 @@ class SlewLimiter:
         return dataclasses.replace(cmd, vx=vx, vy=vy, wz=wz, wheels=wheels)
 
 
+class LandmarkSlewLimiter(SlewLimiter):
+    """Rampa INDEPENDIENTE del modo CAMERA; usa sólo Jacobiana LANDMARK."""
+
+    def apply(self, cmd: ControlOutput, dt: float, lim: RampLimits) -> ControlOutput:
+        if cmd.hard_stop:
+            self.reset()
+            return dataclasses.replace(cmd, vx=0.0, vy=0.0, wz=0.0, wheels=[0.0] * 4)
+        dt = clamp(dt, 0.0, 0.2)
+        vx, vy, wz = cmd.vx, cmd.vy, cmd.wz
+        dvx, dvy = vx - self.vx, vy - self.vy
+        step = math.hypot(dvx, dvy)
+        a = lim.accel if math.hypot(vx, vy) >= math.hypot(self.vx, self.vy) else lim.decel
+        cap = a * dt
+        if step > cap:
+            vx, vy = self.vx + dvx * cap / step, self.vy + dvy * cap / step
+        cap_w = lim.alpha * dt
+        if abs(wz - self.wz) > cap_w:
+            wz = self.wz + math.copysign(cap_w, wz - self.wz)
+        vx, vy, wz, wheels = landmark_wheels(vx, vy, wz)
+        self.vx, self.vy, self.wz = vx, vy, wz
+        return dataclasses.replace(cmd, vx=vx, vy=vy, wz=wz, wheels=wheels)
+
+
+@dataclass
+class TrajectoryRuntime:
+    """Estado de una sola ejecución SQUARE/CIRCLE, sin alterar CAMERA."""
+    kind: str
+    start_x: float
+    start_y: float
+    start_theta: float
+    corners: tuple[tuple[float, float, float], ...] = ()
+    index: int = 0
+    elapsed: float = 0.0                 # [s] de control VÁLIDO, no avanza sin POSE
+    bad_error_seconds: float = 0.0
+    finished: bool = False
+
+
+def make_trajectory(kind: str, pose: Pose) -> TrajectoryRuntime:
+    """Construye la figura en el mapa a partir de la pose inicial del rover.
+
+    En theta=0: adelante = +Y; derecha = +X (convención de la ESP32). SQUARE: +adelante, +derecha,
+    -adelante, -derecha; CIRCLE: antihorario, con tangente inicial hacia delante del rover.
+    """
+    if kind not in TRAJECTORY_NAMES:
+        raise ValueError(f"Trayectoria inválida: {kind}")
+    th = pose.theta
+    forward_x, forward_y = math.sin(th), math.cos(th)
+    right_x, right_y = math.cos(th), -math.sin(th)
+    if kind == "SQUARE":
+        L = SQUARE_SIDE_M
+        x0, y0 = pose.x, pose.y
+        corners = (
+            (x0 + L * forward_x, y0 + L * forward_y, th),
+            (x0 + L * forward_x + L * right_x, y0 + L * forward_y + L * right_y, th),
+            (x0 + L * right_x, y0 + L * right_y, th),
+            (x0, y0, th),
+        )
+    else:
+        corners = ()
+    return TrajectoryRuntime(kind, pose.x, pose.y, pose.theta, corners)
+
+
+def circle_reference(traj: TrajectoryRuntime, elapsed: float
+                     ) -> tuple[tuple[float, float, float], tuple[float, float, float], bool]:
+    """r[k], r_punto[k] y bandera de fin para UNA vuelta, tras `elapsed` segundos.
+
+    El círculo se traslada y rota para iniciar exactamente en la pose de arranque; theta se
+    conserva (las mecanum pueden trasladarse sin girar).
+    """
+    radius = CIRCLE_RADIUS_M
+    speed = min(CIRCLE_SPEED_MPS, V_MAX_LANDMARK_MPS)
+    omega = speed / radius
+    total = 2.0 * math.pi / omega
+    th = traj.start_theta
+    fx, fy = math.sin(th), math.cos(th)
+    rx, ry = math.cos(th), -math.sin(th)
+    phase = min(max(0.0, elapsed) * omega, 2.0 * math.pi)
+    # Parte radial respecto al punto de inicio; sin salto en t=0.
+    c, s = math.cos(phase), math.sin(phase)
+    x = traj.start_x + radius * ((c - 1.0) * rx + s * fx)
+    y = traj.start_y + radius * ((c - 1.0) * ry + s * fy)
+    done_generating = elapsed >= total
+    if done_generating:
+        return (traj.start_x, traj.start_y, th), (0.0, 0.0, 0.0), True
+    xdot = speed * (-s * rx + c * fx)
+    ydot = speed * (-s * ry + c * fy)
+    return (x, y, th), (xdot, ydot, 0.0), False
+
+
 class FollowController:
     def __init__(self, ref_width_px: Optional[float]) -> None:
         self.ref_width_px = ref_width_px
@@ -372,6 +539,7 @@ class FollowController:
         self._d_min = math.inf
         self._h_min = math.inf
         self.fault = ""
+        self._trajectory: Optional[TrajectoryRuntime] = None
 
     def step(self, mode: Optional[str], landmark: Optional[str],
              vision: Optional[VisionOutput], pose: Optional[Pose], now: float) -> ControlOutput:
@@ -384,23 +552,23 @@ class FollowController:
             return ControlOutput(wheels, vx, vy, reason, measurement=m, wz=wz, hard_stop=stop)
 
         if mode == LANDMARK:
-            if landmark not in LANDMARKS:
-                return ControlOutput(reason="sin landmark")
-            goal = LANDMARKS[landmark]
-            if pose is None or now - pose.t > POSE_TIMEOUT_S:
+            if landmark not in LANDMARK_OPTIONS:
+                return ControlOutput(reason="sin landmark", hard_stop=True)
+            goal = LANDMARKS.get(landmark)
+            if pose is None or not all(math.isfinite(v) for v in (pose.x, pose.y, pose.theta)) \
+                    or now - pose.t > POSE_TIMEOUT_S:
                 self._prev_t = None
-                return ControlOutput(reason="sin pose", pose=pose, goal=goal)
+                if landmark in TRAJECTORY_NAMES and self._trajectory is not None:
+                    self.fault = "trayectoria sin pose; reinicia MODE"
+                return ControlOutput(reason=self.fault or "sin pose", pose=pose,
+                                     goal=goal, hard_stop=True)
             if self.fault:
                 return ControlOutput(reason=self.fault, pose=pose, goal=goal, hard_stop=True)
-            dt = min(0.2, now - self._prev_t) if self._prev_t is not None else 1.0 / CONTROL_HZ
+            dt = clamp(now - self._prev_t, 0.001, 0.2) if self._prev_t is not None else 1.0 / CONTROL_HZ
             self._prev_t = now
-            err = wrap_to_pi(goal[2] - pose.theta)
-            if not self._arrived and abs(err) >= HEADING_DEADBAND_RAD:
-                self._wz_i = clamp(self._wz_i + KI_THETA * err * dt,
-                                   -WZ_I_MAX_RAD_S, WZ_I_MAX_RAD_S)
-            cmd = landmark_reference(pose, goal, self._arrived, self._wz_i)
-            if cmd.arrived:
-                self._wz_i = 0.0
+            if landmark in TRAJECTORY_NAMES:
+                return self._trajectory_step(landmark, pose, dt)
+            cmd = landmark_reference(pose, goal, self._arrived, dt=dt)
             self.fault = self._divergence(landmark, cmd)
             if self.fault:
                 self._arrived = False
@@ -415,12 +583,80 @@ class FollowController:
                 LOG.info("Landmark %s: se alejó %.3f m / %+.3f rad -> corrigiendo de regreso",
                          landmark, cmd.dist, cmd.heading_err)
             self._arrived = cmd.arrived
-            return ControlOutput(cmd.wheels, cmd.vx, cmd.vy, "en destino" if cmd.arrived else "",
+            return ControlOutput(cmd.wheels, cmd.vx, cmd.vy,
+                                 "en destino" if cmd.arrived else "",
                                  dist=cmd.dist, arrived=cmd.arrived, wz=cmd.wz,
                                  err_world=(cmd.dx_world, cmd.dy_world),
-                                 heading_err=cmd.heading_err, pose=pose, goal=goal)
+                                 heading_err=cmd.heading_err, pose=pose, goal=goal,
+                                 hard_stop=cmd.arrived)
 
         return ControlOutput(reason="sin modo")
+
+    def _trajectory_step(self, kind: str, pose: Pose, dt: float) -> ControlOutput:
+        """Ejecuta SQUARE o CIRCLE, una sola vez, con la ley de error ya discretizada.
+
+        No usa _divergence() de puntos fijos para la referencia circular móvil;
+        vigila por separado el error de seguimiento del círculo.
+        """
+        tr = self._trajectory
+        if tr is None or tr.kind != kind:
+            tr = make_trajectory(kind, pose)
+            self._trajectory = tr
+            LOG.info("Trayectoria %s iniciada en (%.3f, %.3f, %.3f rad)",
+                     kind, tr.start_x, tr.start_y, tr.start_theta)
+        else:
+            tr.elapsed += dt
+        if tr.finished:
+            goal = (tr.start_x, tr.start_y, tr.start_theta)
+            return ControlOutput(reason=f"{kind} terminada", arrived=True,
+                                 goal=goal, pose=pose, hard_stop=True)
+
+        if kind == "SQUARE":
+            goal = tr.corners[tr.index]
+            cmd = landmark_reference(pose, goal, False, dt=dt)
+            if cmd.arrived:
+                tr.index += 1
+                if tr.index == len(tr.corners):
+                    tr.finished = True
+                    reason = "SQUARE terminada"
+                    LOG.info("SQUARE completada: regresó al inicio")
+                else:
+                    reason = f"esquina {tr.index}/4 alcanzada"
+                    LOG.info("SQUARE %s", reason)
+                return ControlOutput(reason=reason, pose=pose, goal=goal,
+                                     dist=cmd.dist, heading_err=cmd.heading_err,
+                                     arrived=tr.finished, hard_stop=True)
+            reason = f"SQUARE lado {tr.index + 1}/4"
+        else:
+            goal, goal_rate, final = circle_reference(tr, tr.elapsed)
+            cmd = landmark_reference(pose, goal, False, dt=dt,
+                                     goal_rate=goal_rate, allow_arrival=final)
+            if final and cmd.arrived:
+                tr.finished = True
+                LOG.info("CIRCLE completado: regresó al inicio")
+                return ControlOutput(reason="CIRCLE terminada", pose=pose, goal=goal,
+                                     dist=cmd.dist, heading_err=cmd.heading_err,
+                                     arrived=True, hard_stop=True)
+            # Si hay signo equivocado/patinaje y el error se mantiene grande, parar.
+            tr.bad_error_seconds = (tr.bad_error_seconds + dt if cmd.dist > CIRCLE_MAX_TRACK_ERROR_M
+                                    else 0.0)
+            if tr.bad_error_seconds >= CIRCLE_TRACK_ERROR_HOLD_S:
+                self.fault = "CIRCLE error seguimiento"
+            speed = min(CIRCLE_SPEED_MPS, V_MAX_LANDMARK_MPS)
+            lap_time = 2 * math.pi * CIRCLE_RADIUS_M / speed
+            if final and tr.elapsed > lap_time + CIRCLE_RETURN_TIMEOUT_S:
+                self.fault = "CIRCLE sin retorno"
+            if self.fault:
+                LOG.error("%s: error=%.3f m, pos=(%.3f,%.3f), referencia=(%.3f,%.3f)",
+                          self.fault, cmd.dist, pose.x, pose.y, goal[0], goal[1])
+                return ControlOutput(reason=self.fault, pose=pose, goal=goal,
+                                     dist=cmd.dist, hard_stop=True)
+            reason = "CIRCLE retorno" if final else f"CIRCLE {tr.elapsed/lap_time:.0%}"
+
+        return ControlOutput(cmd.wheels, cmd.vx, cmd.vy, reason,
+                             dist=cmd.dist, arrived=False, wz=cmd.wz,
+                             err_world=(cmd.dx_world, cmd.dy_world),
+                             heading_err=cmd.heading_err, pose=pose, goal=goal)
 
     def _divergence(self, landmark: str, cmd: LandmarkCommand) -> str:
         h = abs(cmd.heading_err)
@@ -430,18 +666,16 @@ class FollowController:
         self._d_min = min(self._d_min, cmd.dist)
         self._h_min = min(self._h_min, h)
         if LANDMARK_DIVERGE_M > 0 and cmd.dist > self._d_min + LANDMARK_DIVERGE_M:
-            LOG.error("LANDMARK %s: la distancia al destino creció de %.2f a %.2f m -> ruedas en 0. "
-                      "El movimiento real y la odometría no coinciden en signo: si el rover fue "
-                      "físicamente hacia el destino, cambia INVERT_ODOM_VY a %s; si fue al lado "
-                      "contrario, cambia INVERT_VY a %s (o INVERT_VX). Envía un MODE para "
-                      "reintentar", landmark, self._d_min, cmd.dist, not INVERT_ODOM_VY,
-                      not INVERT_VY)
+            LOG.error("LANDMARK %s: distancia creció de %.2f a %.2f m -> paro. "
+                      "Revisar POSE X/Y, motores y LANDMARK_SIGN_FWD/RIGHT; "
+                      "NO cambiar signos CAMERA. Enviar MODE para reintentar.",
+                      landmark, self._d_min, cmd.dist)
             return "DIVERGE posicion"
         if HEADING_DIVERGE_RAD > 0 and h > self._h_min + HEADING_DIVERGE_RAD:
-            LOG.error("LANDMARK %s: |error de theta| creció de %.2f a %.2f rad -> ruedas en 0. "
-                      "+wz no hace crecer theta: cambia INVERT_WZ a %s (verifícalo con "
-                      "--kin-test). Envía un MODE para reintentar", landmark, self._h_min, h,
-                      not INVERT_WZ)
+            LOG.error("LANDMARK %s: |error de theta| creció de %.2f a %.2f rad -> paro. "
+                      "Revisar theta horaria y LANDMARK_SIGN_YAW_CW; "
+                      "NO cambiar INVERT_WZ global. Enviar MODE para reintentar.",
+                      landmark, self._h_min, h)
             return "DIVERGE theta"
         return ""
 
@@ -707,6 +941,7 @@ class Esp32Link:
         self._wlock = threading.Lock()
         self._plock = threading.Lock()
         self._pose: Optional[Pose] = None
+        self._raw_pose: Optional[Pose] = None  # LANDMARK: pose sin corrección heredada de signo lateral
         self._odom_fix = LateralOdomFix()
         self._events: deque = deque(maxlen=64)
         self._rxbuf = bytearray()
@@ -757,6 +992,12 @@ class Esp32Link:
     def pose(self) -> Optional[Pose]:
         with self._plock:
             return self._pose
+
+    @property
+    def pose_landmark(self) -> Optional[Pose]:
+        # Pose cruda de la ESP32, sin la corrección lateral de `pose`; se usa SOLO en LANDMARK.
+        with self._plock:
+            return self._raw_pose
 
     def _resolve_port(self) -> Optional[str]:
         if self.port_cfg.lower() != "auto":
@@ -819,6 +1060,7 @@ class Esp32Link:
             self._close_locked()
         with self._plock:
             self._pose = None
+            self._raw_pose = None
             self._odom_fix.reset()
         self._events.append(("LINK_DOWN",))
 
@@ -909,9 +1151,11 @@ class Esp32Link:
             LOG.warning("theta = %.2f fuera de [-2pi, 2pi]: ¿la ESP32 manda GRADOS? "
                         "(usa THETA_IN_DEGREES = True o --theta-deg)", th)
         with self._plock:
+            timestamp = time.perf_counter()
+            self._raw_pose = Pose(x, y, th, timestamp)
             if INVERT_ODOM_VY:
                 x, y = self._odom_fix.apply(x, y, th)
-            self._pose = Pose(x, y, th, time.perf_counter())
+            self._pose = Pose(x, y, th, timestamp)
 
     def _handle_mode(self, msg: dict) -> None:
         mode = str(msg.get("mode", "")).strip().upper()
@@ -919,10 +1163,12 @@ class Esp32Link:
             self.send(frame_error(f"modo desconocido: {mode or '-'}"))
             return
         lm = msg.get("landmark")
+        if mode == LANDMARK and (lm is None or str(lm).strip().upper() in ("", NONE)):
+            lm = msg.get("trajectory", msg.get("shape", lm))
         lm = None if lm is None else str(lm).strip().upper()
         if lm in ("", NONE) or mode == CAMERA:
             lm = None
-        if lm is not None and lm not in LANDMARKS:
+        if lm is not None and lm not in LANDMARK_OPTIONS:
             self.send(frame_error(f"landmark desconocido: {lm}"))
             return
         self.send(frame_ready(mode, lm, self.ready_info["img_size"], self.ready_info["motion"]))
@@ -962,6 +1208,23 @@ class RoverSim:
         drift = self.yaw_drift if any(abs(w) > 1e-6 for w in wheels) else 0.0
         self.psi += self.sth * (wz + drift) * dt
 
+    def step_landmark(self, wheels: list[float], dt: float) -> None:
+        """Planta cinemática IDEAL, sólo para --sim --mode LANDMARK.
+        Inversión de las ruedas con la convención del firmware ESP32.
+        No representa fricción, orientación incorrecta, patinaje ni PID real.
+        """
+        r = WHEEL_RADIUS_M
+        k = MECANUM_LX_M + MECANUM_LY_M
+        w1, w2, w3, w4 = wheels
+        forward = r * (w1 + w2 + w3 + w4) / 4.0
+        right = r * (w1 - w2 - w3 + w4) / 4.0
+        yaw_cw = -r * sum(s * w for s, w in zip(WZ_WHEEL_SIGNS, wheels)) / (4.0 * k)
+        th = self.theta
+        s, c = math.sin(th), math.cos(th)
+        self.x += (s * forward + c * right) * dt
+        self.y += (c * forward - s * right) * dt
+        self.psi += self.sth * yaw_cw * dt
+
     @property
     def pose(self) -> Pose:
         return Pose(self.x, self.y, self.theta, time.perf_counter())
@@ -974,7 +1237,8 @@ class FollowerApp:
         self.motion = MOTION_ENABLED and not a.dry_run
         ref, self.ref_source = resolve_ref_width(a.ref_width)
         self.ctrl = FollowController(ref)
-        self.ramp = SlewLimiter()
+        self.ramp = SlewLimiter()  # rampa de CAMERA y kin-test
+        self.landmark_ramp = LandmarkSlewLimiter()  # rampa exclusiva LANDMARK
         self.vision: Optional[VisionTracker] = None if a.no_camera else VisionTracker(vcfg)
         self.link: Optional[Esp32Link] = None
         self.sim = (RoverSim(*a.sim_start, offset=None if a.sim_offset_deg is None else
@@ -1006,12 +1270,13 @@ class FollowerApp:
                  "theta en %s", INVERT_VX, INVERT_VY, INVERT_WZ, INVERT_THETA, INVERT_ODOM_VY,
                  math.degrees(ODOM_HEADING_OFFSET_RAD), WZ_WHEEL_SIGNS,
                  MECANUM_LX_M + MECANUM_LY_M, "grados" if THETA_IN_DEGREES else "rad")
-        LOG.info("LANDMARK: KP=%.2f vmax=%.2f m/s rampa +%.2f/-%.2f m/s² y %.2f rad/s² | "
-                 "KP_THETA=%.2f KI_THETA=%.2f banda=%.3f rad | llegada %.2f m / %.2f rad, "
-                 "re-corrige %.2f m / %.2f rad", KP_LANDMARK, V_MAX_LANDMARK_MPS,
-                 LANDMARK_ACCEL_MPS2, LANDMARK_DECEL_MPS2, LANDMARK_ALPHA_RAD_S2, KP_THETA,
-                 KI_THETA, HEADING_DEADBAND_RAD, LANDMARK_TOL_M, THETA_TOL_RAD,
-                 LANDMARK_RELEASE_M, THETA_RELEASE_RAD)
+        LOG.info("LANDMARK discreto: Kxy=%.2f Ktheta=%.2f 1/s, vmax=%.2f m/s, "
+                 "yawmax=%.2f rad/s, rampa +%.2f/-%.2f m/s² y %.2f rad/s², "
+                 "tolerancias %.2f m / %.3f rad | signos LM fwd/right/yaw=(%+.0f,%+.0f,%+.0f)",
+                 KP_LANDMARK, KP_THETA, V_MAX_LANDMARK_MPS, WZ_MAX_RAD_S,
+                 LANDMARK_ACCEL_MPS2, LANDMARK_DECEL_MPS2, LANDMARK_ALPHA_RAD_S2,
+                 LANDMARK_TOL_M, THETA_TOL_RAD, LANDMARK_SIGN_FWD,
+                 LANDMARK_SIGN_RIGHT, LANDMARK_SIGN_YAW_CW)
         LOG.info("CAMERA: KP_LATERAL=%.2f KP_CAMERA_WZ=%.2f INVERT_CAMERA_VY=%s "
                  "INVERT_CAMERA_WZ=%s rampa +%.2f/-%.2f m/s² y %.2f rad/s²", KP_LATERAL,
                  KP_CAMERA_WZ, INVERT_CAMERA_VY, INVERT_CAMERA_WZ, CAMERA_ACCEL_MPS2,
@@ -1104,15 +1369,26 @@ class FollowerApp:
         return o if o is not None and now - o.timestamp <= VISION_STALE_S else None
 
     def _control_step(self, now: float, dt: float) -> None:
-        pose = self.sim.pose if self.sim else (self.link.pose if self.link else None)
+        # LANDMARK usa la pose cruda de la ESP32; el kin-test, la corregida por INVERT_ODOM_VY.
+        if self.sim:
+            pose = self.sim.pose
+        elif self.link:
+            pose = (self.link.pose_landmark if self.mode == LANDMARK and self.kin is None
+                    else self.link.pose)
+        else:
+            pose = None
         vision = self._fresh_vision(now)
         if self.phase == RUN and self.kin is not None:
             cmd = self.ramp.apply(self.kin.step(pose, now), dt, LANDMARK_RAMP)
         elif self.phase == RUN:
             cmd = self.ctrl.step(self.mode, self.landmark, vision, pose, now)
-            cmd = self.ramp.apply(cmd, dt, CAMERA_RAMP if self.mode == CAMERA else LANDMARK_RAMP)
+            if self.mode == LANDMARK:
+                cmd = self.landmark_ramp.apply(cmd, dt, LANDMARK_RAMP)
+            else:
+                cmd = self.ramp.apply(cmd, dt, CAMERA_RAMP)
         else:
             self.ramp.reset()
+            self.landmark_ramp.reset()
             cmd = ControlOutput(reason=self.phase.lower())
         sent = cmd.wheels if self.motion else [0.0] * 4
         self.last_cmd = cmd
@@ -1125,24 +1401,35 @@ class FollowerApp:
             if self.a.print_tel:
                 print(encode(tel).decode().rstrip(), flush=True)
         if self.sim is not None:
-            self.sim.step(sent, dt)
+            if self.mode == LANDMARK and self.kin is None:
+                self.sim.step_landmark(sent, dt)
+            else:
+                self.sim.step(sent, dt)
 
     def _apply_mode(self, mode: str, landmark: Optional[str], source: str) -> None:
         if mode not in MODES:
             LOG.error("Modo desconocido: %s", mode)
             return
         lm = landmark.upper() if (landmark and mode == LANDMARK) else None
-        if lm is not None and lm not in LANDMARKS:
-            LOG.error("Landmark desconocido: %s (válidos: %s)", lm, ", ".join(LANDMARKS))
+        if lm is not None and lm not in LANDMARK_OPTIONS:
+            LOG.error("Landmark desconocido: %s (válidos: %s)", lm,
+                      ", ".join(LANDMARK_OPTIONS))
             lm = None
         if self.kin is not None and self.kin.done:
             LOG.info("kin-test terminado: MODE nuevo -> control normal")
             self.kin = None
-        if (mode, lm) != (self.mode, self.landmark) or self.ctrl.fault:
-            LOG.info("Modo %s%s (%s)", mode, (f" -> {lm} (x={LANDMARKS[lm][0]:+.2f}, "
-                     f"y={LANDMARKS[lm][1]:+.2f}, theta={LANDMARKS[lm][2]:+.2f})") if lm else "",
-                     source)
+        if (mode, lm) != (self.mode, self.landmark) or self.ctrl.fault or (mode == LANDMARK
+                and lm in TRAJECTORY_NAMES and self.ctrl._trajectory is not None
+                and self.ctrl._trajectory.finished):
+            detail = (f" -> {lm} (x={LANDMARKS[lm][0]:+.2f}, "
+                      f"y={LANDMARKS[lm][1]:+.2f}, theta={LANDMARKS[lm][2]:+.2f})"
+                      if lm in LANDMARKS else f" -> {lm}" if lm else "")
+            LOG.info("Modo %s%s (%s)", mode, detail, source)
             self.ctrl.reset()
+            if mode == LANDMARK:
+                self.landmark_ramp.reset()  # LANDMARK arranca sin velocidades heredadas
+            elif self.mode == LANDMARK and mode == CAMERA:
+                self.ramp.reset()  # reentrada segura a CAMERA
         self.mode, self.landmark, self.mode_source = mode, lm, source
         if source != "ESP32" and self.link is not None:
             self.link.send(frame_ready(mode, lm, self.vision.frame_size if self.vision else
@@ -1195,6 +1482,9 @@ class FollowerApp:
         elif ord("1") <= key <= ord("5"):
             self._apply_mode(LANDMARK, LANDMARK_KEYS[key - ord("1")], "teclado")
             self.started = True
+        elif key in (ord("6"), ord("7")):
+            self._apply_mode(LANDMARK, "SQUARE" if key == ord("6") else "CIRCLE", "teclado")
+            self.started = True
         elif key == ord(" "):
             self._idle("teclado")
         return True
@@ -1207,8 +1497,10 @@ class FollowerApp:
                  f"w=[{w}] rad/s  vx={c.vx:+.2f} vy={c.vy:+.2f} wz={c.wz:+.2f}"
                  + ("" if self.motion else "  DRY-RUN") + (f"  ({c.reason})" if c.reason else "")]
         if self.mode == LANDMARK and self.landmark:
-            gx, gy, gth = LANDMARKS[self.landmark]
-            p = self.sim.pose if self.sim else (self.link.pose if self.link else None)
+            gx, gy, gth = (LANDMARKS[self.landmark] if self.landmark in LANDMARKS
+                           else c.goal if c.goal is not None else (0.0, 0.0, 0.0))
+            p = self.sim.pose if self.sim else ((self.link.pose_landmark if self.kin is None
+                                                  else self.link.pose) if self.link else None)
             ptxt = f"pose ({p.x:+.2f},{p.y:+.2f},{math.degrees(p.theta):+.0f}deg)" if p else "sin pose"
             d = f"d={c.dist:.2f}m" if c.dist is not None else ""
             lines.append(f"{'KIN_TEST' if self._kin_active() else self.landmark} "
@@ -1220,7 +1512,7 @@ class FollowerApp:
             lines.append(f"ex={m.ex:+.2f}  size_err={m.size_error:+.2f}  " +
                          (f"W_ref={ref:.1f}px ({self.ref_source})" if ref
                           else "SIN W_ref: solo lateral"))
-        lines.append("c=CAMERA  1-5=LANDMARK  espacio=IDLE  q=salir")
+        lines.append("c=CAMERA  1-5=LANDMARK  6=SQUARE  7=CIRCLE  espacio=IDLE  q=salir")
         return lines
 
     def _kin_active(self) -> bool:
@@ -1278,8 +1570,8 @@ def parse_args(argv: Optional[list[str]] = None) -> tuple[argparse.Namespace, vt
     g.add_argument("--baud", type=int, default=SERIAL_BAUD)
     g.add_argument("--mode", choices=MODES, type=str.upper,
                    help="modo local inicial (no espera a la ESP32)")
-    g.add_argument("--landmark", type=str.upper, choices=list(LANDMARKS),
-                   help="destino para --mode LANDMARK")
+    g.add_argument("--landmark", type=str.upper, choices=list(LANDMARK_OPTIONS),
+                   help="destino o trayectoria SQUARE/CIRCLE para --mode LANDMARK")
     g.add_argument("--no-wait-start", action="store_true",
                    help="arrancar al recibir MODE sin esperar START")
     g.add_argument("--control-hz", type=float, default=CONTROL_HZ)

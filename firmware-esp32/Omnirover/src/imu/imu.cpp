@@ -40,7 +40,6 @@ static bool yawZeroed = false;
 static float yawOffsetDeg = 0.0f;
 
 bool init_IMU() {
-    // Shared I2C bus at 400kHz (Fast Mode)
     if (!I2C_IMU.begin(I2C_SDA_PIN, I2C_SCL_PIN, 400000)) {
         return false;
     }

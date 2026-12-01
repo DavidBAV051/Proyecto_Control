@@ -13,6 +13,9 @@ enum RoverLandmark : uint8_t {
     LANDMARK_DOWN_RIGHT,
     LANDMARK_DOWN_LEFT,
     LANDMARK_CENTER,
+    // Trajectories sent in the same "landmark" field (Pi follow_controller TRAJECTORY_NAMES).
+    LANDMARK_SQUARE,
+    LANDMARK_CIRCLE,
 };
 
 struct RoverControlState {

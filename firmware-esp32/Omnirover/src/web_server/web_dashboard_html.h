@@ -234,11 +234,17 @@ static const char DASHBOARD_HTML[] PROGMEM = R"HTMLPAGE(
       <label class="control-field" id="landmarkField" hidden>
         <span>Landmark</span>
         <select id="landmarkSelect">
-          <option value="TOP_RIGHT">TOP_RIGHT</option>
-          <option value="TOP_LEFT">TOP_LEFT</option>
-          <option value="DOWN_RIGHT">DOWN_RIGHT</option>
-          <option value="DOWN_LEFT">DOWN_LEFT</option>
-          <option value="CENTER">CENTER</option>
+          <optgroup label="Landmarks">
+            <option value="TOP_RIGHT">TOP_RIGHT</option>
+            <option value="TOP_LEFT">TOP_LEFT</option>
+            <option value="DOWN_RIGHT">DOWN_RIGHT</option>
+            <option value="DOWN_LEFT">DOWN_LEFT</option>
+            <option value="CENTER">CENTER</option>
+          </optgroup>
+          <optgroup label="Trajectories">
+            <option value="SQUARE">SQUARE</option>
+            <option value="CIRCLE">CIRCLE</option>
+          </optgroup>
         </select>
       </label>
     </div>

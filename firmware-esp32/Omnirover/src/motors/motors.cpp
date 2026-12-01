@@ -179,16 +179,14 @@ void MotorController::setMotorSpeed(uint8_t motorIndex, int16_t speed) {
     uint8_t ch2 = pwmChannels[motorIndex][1];
     uint32_t duty = (uint32_t)abs(speed);
 
+    // DRV8871: PWM on IN1 = forward, PWM on IN2 = reverse, both low = coast.
     if (speed > 0) {
-        // Forward rotation
         ledcWrite(ch1, duty);
         ledcWrite(ch2, 0);
     } else if (speed < 0) {
-        // Reverse rotation
         ledcWrite(ch1, 0);
         ledcWrite(ch2, duty);
     } else {
-        // Coast / Stop
         ledcWrite(ch1, 0);
         ledcWrite(ch2, 0);
     }

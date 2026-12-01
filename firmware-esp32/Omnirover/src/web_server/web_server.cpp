@@ -110,6 +110,8 @@ void webServer_init() {
                 else if (landmarkName == "DOWN_RIGHT") landmark = LANDMARK_DOWN_RIGHT;
                 else if (landmarkName == "DOWN_LEFT") landmark = LANDMARK_DOWN_LEFT;
                 else if (landmarkName == "CENTER") landmark = LANDMARK_CENTER;
+                else if (landmarkName == "SQUARE") landmark = LANDMARK_SQUARE;
+                else if (landmarkName == "CIRCLE") landmark = LANDMARK_CIRCLE;
             }
             control_selectMode(mode, landmark);
             espNow_sendControl(ESPNOW_CONTROL_MODE, mode, landmark);

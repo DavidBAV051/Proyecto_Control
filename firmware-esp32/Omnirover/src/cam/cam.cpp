@@ -34,6 +34,8 @@ static const char *landmarkName(RoverLandmark landmark) {
         case LANDMARK_DOWN_RIGHT: return "DOWN_RIGHT";
         case LANDMARK_DOWN_LEFT: return "DOWN_LEFT";
         case LANDMARK_CENTER: return "CENTER";
+        case LANDMARK_SQUARE: return "SQUARE";
+        case LANDMARK_CIRCLE: return "CIRCLE";
         default: return "NONE";
     }
 }
@@ -53,6 +55,8 @@ static RoverLandmark parseLandmark(const char *name) {
     if (strcmp(name, "DOWN_RIGHT") == 0) return LANDMARK_DOWN_RIGHT;
     if (strcmp(name, "DOWN_LEFT") == 0) return LANDMARK_DOWN_LEFT;
     if (strcmp(name, "CENTER") == 0) return LANDMARK_CENTER;
+    if (strcmp(name, "SQUARE") == 0) return LANDMARK_SQUARE;
+    if (strcmp(name, "CIRCLE") == 0) return LANDMARK_CIRCLE;
     return LANDMARK_NONE;
 }
 

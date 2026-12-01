@@ -9,13 +9,10 @@
 
 static constexpr float RAD_S_TO_RPM = 60.0f / (2.0f * (float)PI);
 
-// Wheel setpoint cap. Measured 2026-11-12 on the floor: at 68.75 rpm (7.2 rad/s) the
-// slowest wheel (M1, 140 rpm nominal) needed 77% duty, the rest ~72%. 80 rpm puts M1 at
-// ~90% / others ~84%, leaving ~10% authority for the loop plus battery sag. Do not raise
-// without re-measuring duty; 85 rpm already pushes M1 to ~95% and it saturates as the
-// LiPo discharges.
+// Wheel setpoint cap. Do not raise it without re-measuring duty: M1 (140 rpm nominal) is the
+// slowest motor and saturates first as the LiPo discharges (see README.md).
 static constexpr float MAX_WHEEL_RPM   = 75.0f;
-static constexpr float MAX_WHEEL_RAD_S = MAX_WHEEL_RPM / RAD_S_TO_RPM; // ~8.38 rad/s
+static constexpr float MAX_WHEEL_RAD_S = MAX_WHEEL_RPM / RAD_S_TO_RPM; // ~7.85 rad/s
 // Controller output scale: this many "rad/s-equivalent" = 100% duty. Kept at the
 // MATLAB value so PID_KP/KI/KD stay valid; raising the setpoint cap must not retune the loop.
 static constexpr float PID_OUTPUT_FULL_RAD_S = 7.2f;
@@ -26,22 +23,18 @@ static const uint16_t MOTOR_RATED_RPM[NUM_MOTORS] = {150, 140, 150, 150};
 // Measured quadrature pulse counts per output-shaft revolution, per motor.
 static const float ENCODER_COUNTS_PER_REV[NUM_MOTORS] = {1047.0f, 2046.0f, 1028.0f, 1000.0f};
 
-// Normalizes raw quadrature sign so +RPM always means "the way moveForward() drives it".
+// Normalizes the raw quadrature sign so + always means forward wheel rotation.
 static const int8_t ENCODER_DIR[NUM_MOTORS] = {-1, 1, -1, 1};
 
 // Duty sign that drives each wheel forward (motor 3's driver is wired inverted).
 static const int8_t MOTOR_CMD_DIR[NUM_MOTORS] = {1, 1, 1, -1};
 
-// Per-wheel velocity PID gains (MATLAB design). M1's Ki lowered from 4.35 to match
-// the others: with Kp=0 the integrator ramp rate IS the start-up delay, so a higher
-// Ki made M1 break away well before the rest.
+// Per-wheel velocity PID gains (MATLAB design).
 static const float PID_KP[NUM_MOTORS] = {0.22f,   0.18f,   0.25f,   0.25f};
 static const float PID_KI[NUM_MOTORS] = {3.0f,   3.0f,   3.0f,   3.0f};
 static const float PID_KD[NUM_MOTORS] = {0.005f, 0.005f, 0.005f, 0.005f};
-// First-order low-pass on measured wheel speed (PID measurement + telemetry). Tames
-// encoder count jitter (worst on M3: lowest CPR, so each spurious count is more rad/s)
-// before the D term amplifies it. Lag sits inside the loop: 0.10 s made the integrator
-// wind past the setpoint (visible overshoot), so keep it to a couple of 20 ms ticks.
+// First-order low-pass on measured wheel speed (PID measurement + telemetry). Its lag sits
+// inside the loop: keep it to a couple of 20 ms ticks or the integrator overshoots.
 static constexpr float SPEED_FILTER_TAU_S = 0.035f;
 
 class MotorController {

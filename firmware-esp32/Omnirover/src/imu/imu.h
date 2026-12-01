@@ -3,7 +3,7 @@
 #include <Wire.h>
 #include <Adafruit_BNO08x.h>
 
-// Estructura para los datos de la IMU
+// IMU sample: accel in m/s^2 (gravity included), gyro in rad/s.
 struct IMU_Data {
     float accelX;
     float accelY;
@@ -12,10 +12,9 @@ struct IMU_Data {
     float gyroY;
     float gyroZ;
     float temp;
-    float yaw; // degrees, from BNO08x game rotation vector, 0 = heading at boot/last reset
+    float yaw; // degrees, clockwise-positive, 0 = heading at boot/last reset
 };
 
-// Funciones de la interfaz de la IMU
 bool init_IMU();
 void update_IMU();
 IMU_Data get_IMU_Data();
