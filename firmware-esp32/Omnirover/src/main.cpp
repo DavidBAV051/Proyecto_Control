@@ -6,190 +6,111 @@
 #include "espnow_link.h"
 #include "telemetry.h"
 #include "control.h"
+#include "odometry.h"
+#include "net_config.h"
 
-// for setMotorSpeed 0, 1, and 2, positive values move forward, negative values move backward
-// for setMotorSpeed 3, negative values move forwards, positive values move backwards
+static const uint32_t SAFE_START_DELAY_MS = 2000;
 
-// Motor index reference:
-//   0 = back right, 1 = back left, 2 = front right, 3 = front left
-
-static const int16_t DEFAULT_DRIVE_SPEED = 217; // motor 1 (motorMaxDuty=255) sits at 85% duty here
-static const int16_t DEFAULT_SLIDE_SPEED = 217;
-static const int16_t DEFAULT_CIRCLE_SPEED = 217;
-static const uint32_t SAFE_START_DELAY_MS = 2000; // wait before first motor command
-static const uint32_t MOVE_DURATION_MS = 1000;
-static const uint32_t STOP_PAUSE_MS = 500;
-
-void moveCircle(int16_t speed = DEFAULT_CIRCLE_SPEED)
-{
-    motors.setMotorSpeed(0, speed-100);
-    motors.setMotorSpeed(1, speed);
-    motors.setMotorSpeed(2, speed-100);
-    motors.setMotorSpeed(3, -speed);
-}
-
-void moveForward(int16_t speed = DEFAULT_DRIVE_SPEED)
-{
-    motors.setMotorSpeed(0, speed);
-    motors.setMotorSpeed(1, speed);
-    motors.setMotorSpeed(2, speed);
-    motors.setMotorSpeed(3, -speed);
-}
-
-void moveBackward(int16_t speed = DEFAULT_DRIVE_SPEED)
-{
-    motors.setMotorSpeed(0, -speed);
-    motors.setMotorSpeed(1, -speed);
-    motors.setMotorSpeed(2, -speed);
-    motors.setMotorSpeed(3, speed);
-}
-
-void slideRight(int16_t speed = DEFAULT_SLIDE_SPEED)
-{
-    motors.setMotorSpeed(0, speed);
-    motors.setMotorSpeed(1, -speed);
-    motors.setMotorSpeed(2, -speed);
-    motors.setMotorSpeed(3, -speed);
-}
-
-void slideLeft(int16_t speed = DEFAULT_SLIDE_SPEED)
-{
-    motors.setMotorSpeed(0, -speed);
-    motors.setMotorSpeed(1, speed);
-    motors.setMotorSpeed(2, speed);
-    motors.setMotorSpeed(3, speed);
-}
-
-void stopAllMotors()
-{
-    motors.stopAll();
-}
-
-// Non-blocking (no delay()) square trajectory: loops forward->slideRight->
-// backward->slideLeft forever while selected and running, so the Stop button
-// (control_isRunning()) and dashboard telemetry both stay responsive.
-struct TrajectoryStep {
-    void (*action)();
-    uint32_t durationMs;
-};
-static const TrajectoryStep SQUARE_TRAJECTORY[] = {
-    { []() { moveForward(); },  MOVE_DURATION_MS },
-    { stopAllMotors,            STOP_PAUSE_MS },
-    { []() { slideRight(); },   MOVE_DURATION_MS },
-    { stopAllMotors,            STOP_PAUSE_MS },
-    { []() { moveBackward(); }, MOVE_DURATION_MS },
-    { stopAllMotors,            STOP_PAUSE_MS },
-    { []() { slideLeft(); },    MOVE_DURATION_MS },
-    { stopAllMotors,            STOP_PAUSE_MS },
-};
-static const uint8_t SQUARE_STEP_COUNT = sizeof(SQUARE_TRAJECTORY) / sizeof(SQUARE_TRAJECTORY[0]);
-static int8_t squareStepIndex = -1; // -1 = not started yet
-static uint32_t squareStepStartMs = 0;
-
-void resetSquareTrajectory()
-{
-    squareStepIndex = -1;
-}
-
-// Call every loop() iteration while running the square trajectory; advances to
-// the next step once the current one's durationMs has elapsed, looping forever.
-void runSquareTrajectory()
-{
-    uint32_t now = millis();
-    if (squareStepIndex < 0) {
-        squareStepIndex = 0;
-        squareStepStartMs = now;
-        SQUARE_TRAJECTORY[0].action();
-        return;
-    }
-    if (now - squareStepStartMs >= SQUARE_TRAJECTORY[squareStepIndex].durationMs) {
-        squareStepIndex = (squareStepIndex + 1) % SQUARE_STEP_COUNT;
-        squareStepStartMs = now;
-        SQUARE_TRAJECTORY[squareStepIndex].action();
-    }
-}
-
-// Reads + broadcasts IMU data and throttles the serial print to ~5Hz; call this
-// every loop() iteration so the dashboard/serial output never goes stale.
-static uint32_t lastImuPrintMs = 0;
-void pollIMU()
-{
+static void pollIMU() {
     update_IMU();
     telemetry_setIMU(get_IMU_Data());
-    if (millis() - lastImuPrintMs >= 200) {
-        lastImuPrintMs = millis();
-        print_IMU_Data();
-    }
 }
 
-// Blocks until the safe-start window has elapsed since boot.
-void waitForSafeStart(uint32_t delayMs = SAFE_START_DELAY_MS)
-{
+static void waitForSafeStart() {
     motors.stopAll();
-    Serial.print("Safe start: waiting ");
-    Serial.print(delayMs);
-    Serial.println(" ms before enabling motors...");
     uint32_t start = millis();
-    while (millis() - start < delayMs) {
+    while (millis() - start < SAFE_START_DELAY_MS) {
         delay(50);
     }
-    Serial.println("Safe start complete. Motors enabled.");
 }
 
 void setup()
 {
     Serial.begin(115200);
 
-    // Real-time dashboard (WiFi AP + web server, or ESP-NOW bridge depending
-    // on ROVER_LINK_MODE in include/net_config.h). Cam telemetry is still
-    // placeholder data until HuskyLens is wired in; IMU and encoders are live.
+#if ROVER_LINK_MODE == LINK_MODE_ESPNOW_BASE
     webServer_init();
     espNow_init();
+#else
+#if ROVER_LINK_MODE == LINK_MODE_LOCAL
+    webServer_init();
+#else
+    telemetry_init();
+    control_init();
+#endif
+    espNow_init();
+    cam_init();
 
-    // initHuskyLens();
-    if (init_IMU()) {
-        Serial.println("BNO08x online.");
-    } else {
-        Serial.println("Error: BNO08x not detected.");
+    if (!init_IMU()) {
+        Serial.println("[boot] BNO08x not detected - halted");
         while (1) { delay(1000); }
     }
+
     motors.init();
     motors.stopAll();
-    Serial.println("DRV8871 Motor Controller Ready.");
-
     waitForSafeStart();
+    Serial.println("[boot] SAOAH_UART_V2 ready on GPIO16/17 @115200");
+#endif
 }
 
 void loop()
 {
-    pollIMU();
-
+#if ROVER_LINK_MODE == LINK_MODE_ESPNOW_BASE
+    delay(10);
+#else
+    static uint32_t handledModeRevision = 0;
+    static uint32_t handledIdleRevision = 0;
     static bool wasRunning = false;
-    static RoverTrajectory lastTrajectory = TRAJ_SQUARE;
-    bool running = control_isRunning();
-    RoverTrajectory trajectory = control_getTrajectory();
+    static uint32_t lastPoseSendMs = 0;
+    static const uint32_t POSE_SEND_PERIOD_MS = 40;
 
-    if (!running) {
-        if (wasRunning) {
-            stopAllMotors();
-            resetSquareTrajectory();
-        }
-    } else {
-        if (!wasRunning || trajectory != lastTrajectory) {
-            resetSquareTrajectory(); // fresh start when (re)starting or switching trajectory
-        }
-        if (trajectory == TRAJ_SQUARE) {
-            runSquareTrajectory();
-        } else if (trajectory == TRAJ_FORWARD) {
-            moveForward(); // continuous straight-line drive, no steps to advance
-        } else {
-            moveCircle(); // continuous arc, no discrete steps to advance
-        }
+    cam_poll();
+    pollIMU();
+    motors.updateEncoderTelemetry();
+    telemetry_setUptime(millis());
+
+    RoverControlState controlState = control_getState();
+    if (controlState.modeRevision != handledModeRevision) {
+        handledModeRevision = controlState.modeRevision;
+        motors.stopAll();
+        cam_requestMode(controlState.mode, controlState.landmark);
+        wasRunning = false;
     }
-    wasRunning = running;
-    lastTrajectory = trajectory;
 
-    // Without this, loop() never blocks/yields, starving the IDLE task and tripping the
-    // Task Watchdog (periodic reboot -> dashboard WiFi/WebSocket disconnects + lag).
+    if (controlState.idleRevision != handledIdleRevision) {
+        handledIdleRevision = controlState.idleRevision;
+        motors.stopAll();
+        cam_sendIdle();
+    }
+
+    if (controlState.running) {
+        if (!cam_started() && cam_hasReady(controlState.mode, controlState.landmark)) {
+            cam_sendStart();
+        }
+
+        if (cam_started()) {
+            float wheelSpeeds[4];
+            cam_copyWheelSpeeds(wheelSpeeds);
+            for (uint8_t motor = 0; motor < NUM_MOTORS; motor++) {
+                motors.setWheelSpeed(motor, wheelSpeeds[motor]);
+            }
+
+            uint32_t now = millis();
+            if (now - lastPoseSendMs >= POSE_SEND_PERIOD_MS) {
+                lastPoseSendMs = now;
+                OdometryPose pose = odometry_getPose();
+                cam_sendPose(pose.x, pose.y, get_IMU_Data().yaw * DEG_TO_RAD);
+            }
+        } else {
+            motors.stopAll();
+        }
+    } else if (wasRunning || cam_started()) {
+        motors.stopAll();
+    }
+
+    wasRunning = controlState.running;
+    telemetry_setPiLink(cam_getLinkStatus());
+    motors.updateSpeedControl();
     delay(1);
+#endif
 }

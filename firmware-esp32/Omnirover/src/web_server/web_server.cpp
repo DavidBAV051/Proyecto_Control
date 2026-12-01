@@ -6,7 +6,9 @@
 #include "telemetry.h"
 #include "motors.h"
 #include "control.h"
+#include "espnow_link.h"
 #include "odometry.h"
+#include "imu.h"
 #include "web_dashboard_html.h"
 
 static AsyncWebServer server(WEB_SERVER_PORT);
@@ -36,23 +38,13 @@ static void handleRobotImageUpload(AsyncWebServerRequest *request, String filena
 
     if (final) {
         if (uploadFile) uploadFile.close();
-        if (tooLarge) {
-            LittleFS.remove(ROBOT_IMAGE_PATH);
-            Serial.println("Robot photo upload rejected: file too large");
-        } else {
-            Serial.printf("Robot photo upload saved: %u bytes\n", (unsigned)(index + len));
-        }
+        if (tooLarge) LittleFS.remove(ROBOT_IMAGE_PATH);
     }
 }
 
 static void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client,
                        AwsEventType type, void *arg, uint8_t *data, size_t len) {
-    (void)server; (void)arg; (void)data; (void)len;
-    if (type == WS_EVT_CONNECT) {
-        Serial.printf("WS client #%u connected from %s\n", client->id(), client->remoteIP().toString().c_str());
-    } else if (type == WS_EVT_DISCONNECT) {
-        Serial.printf("WS client #%u disconnected\n", client->id());
-    }
+    (void)server; (void)client; (void)type; (void)arg; (void)data; (void)len;
 }
 
 // Runs independently of loop() so the dashboard stays live during blocking
@@ -60,11 +52,9 @@ static void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client,
 static void telemetryTask(void *param) {
     (void)param;
     for (;;) {
-#if ROVER_LINK_MODE != LINK_MODE_ESPNOW_BASE
-        telemetry_simulateCam(); // TODO: drop once HuskyLens is wired in
-        motors.updateEncoderTelemetry(); // real encoder reads, not a placeholder
-#endif
-        if (ws.count() > 0) {
+        // Skip the frame if a client's TX queue is still backed up: on a weak link,
+        // queuing more only grows the backlog and the GUI shows ever-staler data.
+        if (ws.count() > 0 && ws.availableForWriteAll()) {
             ws.textAll(telemetry_toJson());
         }
         ws.cleanupClients();
@@ -76,16 +66,12 @@ void webServer_init() {
     telemetry_init();
     control_init();
 
-    if (!LittleFS.begin(true)) {
-        Serial.println("LittleFS mount failed, rover photo upload unavailable");
-    }
+    LittleFS.begin(true); // rover photo storage; upload is simply unavailable if this fails
 
     WiFi.mode(WIFI_AP);
     WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD, WIFI_AP_CHANNEL);
-    Serial.print("Dashboard AP SSID: ");
-    Serial.println(WIFI_AP_SSID);
-    Serial.print("Dashboard AP IP: ");
-    Serial.println(WiFi.softAPIP());
+    WiFi.setTxPower(WIFI_AP_TX_POWER);
+    WiFi.setSleep(false);
 
     ws.onEvent(onWsEvent);
     server.addHandler(&ws);
@@ -110,23 +96,42 @@ void webServer_init() {
         [](AsyncWebServerRequest *request) { request->send(200, "text/plain", "ok"); },
         handleRobotImageUpload);
 
-    // Dashboard Start/Stop + trajectory selector; see README.md for the routes table.
     server.on("/control", HTTP_GET, [](AsyncWebServerRequest *request) {
+        RoverOperationMode mode = OPERATION_MODE_CAMERA;
+        RoverLandmark landmark = LANDMARK_NONE;
+
+        if (request->hasParam("mode")) {
+            String modeName = request->getParam("mode")->value();
+            mode = modeName == "LANDMARK" ? OPERATION_MODE_LANDMARK : OPERATION_MODE_CAMERA;
+            if (request->hasParam("landmark")) {
+                String landmarkName = request->getParam("landmark")->value();
+                if (landmarkName == "TOP_RIGHT") landmark = LANDMARK_TOP_RIGHT;
+                else if (landmarkName == "TOP_LEFT") landmark = LANDMARK_TOP_LEFT;
+                else if (landmarkName == "DOWN_RIGHT") landmark = LANDMARK_DOWN_RIGHT;
+                else if (landmarkName == "DOWN_LEFT") landmark = LANDMARK_DOWN_LEFT;
+                else if (landmarkName == "CENTER") landmark = LANDMARK_CENTER;
+                else if (landmarkName == "SQUARE") landmark = LANDMARK_SQUARE;
+                else if (landmarkName == "CIRCLE") landmark = LANDMARK_CIRCLE;
+            }
+            control_selectMode(mode, landmark);
+            espNow_sendControl(ESPNOW_CONTROL_MODE, mode, landmark);
+        }
+
         if (request->hasParam("cmd")) {
             String cmd = request->getParam("cmd")->value();
-            if (cmd == "start") control_start();
-            else if (cmd == "stop") control_stop();
-            else if (cmd == "resetPose") {
+            if (cmd == "start") {
+                control_start();
+                espNow_sendControl(ESPNOW_CONTROL_START);
+            } else if (cmd == "idle" || cmd == "stop") {
+                control_idle();
+                espNow_sendControl(ESPNOW_CONTROL_IDLE);
+            } else if (cmd == "resetPose") {
                 odometry_reset();
                 OdometryPose pose = odometry_getPose();
                 telemetry_setPose(pose.x, pose.y);
+            } else if (cmd == "resetYaw") {
+                imu_zeroYaw();
             }
-        }
-        if (request->hasParam("trajectory")) {
-            String traj = request->getParam("trajectory")->value();
-            if (traj == "circle") control_setTrajectory(TRAJ_CIRCLE);
-            else if (traj == "forward") control_setTrajectory(TRAJ_FORWARD);
-            else if (traj == "square") control_setTrajectory(TRAJ_SQUARE);
         }
         request->send(200, "text/plain", "ok");
     });

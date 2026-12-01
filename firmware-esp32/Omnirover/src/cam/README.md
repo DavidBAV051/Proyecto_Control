@@ -1,31 +1,33 @@
-# Cámara (HuskyLens)
+# Cámara y control (Raspberry Pi 4 por UART)
 
-Interfaz mínima para un sensor HuskyLens (reconocimiento de objetos/personas
-por UART) conectado al UART2 del ESP32.
+Implementa `SAOAH_UART_V2` entre la Raspberry Pi 4 y el ESP32 por UART2. Cada
+mensaje es un JSON compacto terminado en `\n`, a 115200 baud, 8N1. El parser
+usa ArduinoJson y drena el UART sin bloqueo desde `loop()`.
 
-Archivos: [`cam.h`](cam.h), [`cam.cpp`](cam.cpp)
+## Cableado
 
-## Estado actual: NO está integrado
+| Pi 4 | ESP32 | Nota |
+|---|---|---|
+| GPIO14 (TXD) | GPIO16 (RX2) | `PI_UART_RX_PIN` |
+| GPIO15 (RXD) | GPIO17 (TX2) | `PI_UART_TX_PIN` |
+| GND | GND | común en el punto estrella de la alimentación |
 
-- `initHuskyLens()` / `updateHuskyLens()` existen pero **no se llaman desde
-  `main.cpp`** (están comentadas) ni alimentan `telemetry.h` — el dashboard
-  muestra datos de cámara simulados (`telemetry_simulateCam()` en
-  `telemetry.cpp`), no detecciones reales.
-- `initHuskyLens()` bloquea en un `while` hasta que el sensor responda — no
-  debe llamarse hasta que el HuskyLens esté físicamente conectado, o el
-  `setup()` se quedará colgado ahí para siempre.
-- `updateHuskyLens()` solo imprime por Serial (`ID`, `X`, `Y`, `Width`,
-  `Height`) y tiene un `delay(100)` bloqueante — si se usa debe adaptarse a
-  no bloquear `loop()` (ver la nota de "loop() must always yield" en la
-  memoria del repo) y a llamar `telemetry_setCam()` con los datos reales.
+## Secuencia ESP32 -> Pi
 
-## Para integrarlo
+1. Al elegir modo: `{"type":"MODE","mode":"CAMERA"}` o
+   `{"type":"MODE","mode":"LANDMARK","landmark":"TOP_RIGHT"}`.
+2. Se espera `READY` con protocolo, modo, landmark y `motion:true` coincidentes.
+3. Tras `READY` y START del usuario: `{"type":"START"}`.
+4. Con 25 Hz: `{"type":"POSE","x":0.512,"y":-0.230,"theta":1.5708}`.
+5. IDLE envía `{"type":"IDLE"}`.
 
-1. Llamar `initHuskyLens()` en `setup()` (después de que el hardware esté
-   conectado) en vez de dejarlo comentado.
-2. Reemplazar los `Serial.print` de `updateHuskyLens()` por
-   `telemetry_setCam({...})` con los campos de `CamData` (`telemetry.h`).
-3. Quitar `telemetry_simulateCam()` de `web_server.cpp` una vez esto esté
-   feeding datos reales.
+## Secuencia Pi -> ESP32
 
-Pines UART2 (RX2/TX2) están centralizados en `include/pins.h`.
+`TEL` aporta `tracking`, `target`, coordenadas, `arrived` y `wheels` en rad/s.
+Los cuatro valores se copian directamente a los setpoints de los PIDs. Cualquier
+TEL con estado `STOP`/`IDLE`, `wheels` inválido o ausencia de TEL durante más de
+500 ms deja los cuatro setpoints en cero.
+
+El parser descarta líneas de más de 512 bytes y limpia fragmentos incompletos.
+`tracking`, `target`, `tag_x`, `tag_y` y `arrived` se publican en `CamData` para
+la GUI local o por ESP-NOW.

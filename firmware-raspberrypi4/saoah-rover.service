@@ -1,0 +1,46 @@
+# /etc/systemd/system/saoah-rover.service
+# SAOAH rover: visión AprilTag (vision_tracker.py) + control + UART con la ESP32
+# (follow_controller.py). Arranca solo al encender la Raspberry Pi 4, sin monitor.
+#
+# Proyecto en /home/cuauhtemoc/Documents/Rasp_Folder/
+# Si usas venv, cambia ExecStart por la línea comentada (o usa los comandos de
+# ARRANQUE_SYSTEMD.md, que eligen el python automáticamente).
+
+[Unit]
+Description=SAOAH rover (vision AprilTag + control + UART ESP32)
+After=local-fs.target
+# Nunca dejar de reintentar (por defecto systemd se rinde tras 5 fallos en 10 s)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=cuauhtemoc
+SupplementaryGroups=video dialout
+WorkingDirectory=/home/cuauhtemoc/Documents/Rasp_Folder
+
+# Logs en tiempo real para journalctl y sin ventanas de OpenCV
+Environment=PYTHONUNBUFFERED=1
+Environment=SAOAH_HEADLESS=1
+Environment=QT_QPA_PLATFORM=offscreen
+Environment=OPENCV_LOG_LEVEL=ERROR
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY
+
+# python3 del sistema:
+ExecStart=/usr/bin/python3 /home/cuauhtemoc/Documents/Rasp_Folder/follow_controller.py --no-gui --device auto --port auto --camera-retry 10 --print-interval 1
+# con venv (usa esta en lugar de la anterior):
+# ExecStart=/home/cuauhtemoc/Documents/Rasp_Folder/venv/bin/python /home/cuauhtemoc/Documents/Rasp_Folder/follow_controller.py --no-gui --device auto --port auto --camera-retry 10 --print-interval 1
+
+# Recuperación automática si se cae (cámara o ESP32 desconectadas, error, etc.)
+Restart=always
+RestartSec=3
+
+# systemctl stop -> SIGTERM -> el script manda ruedas en 0 y libera cámara y puerto
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Nice=-5
+SyslogIdentifier=saoah-rover
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

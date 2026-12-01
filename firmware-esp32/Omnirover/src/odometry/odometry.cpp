@@ -16,16 +16,13 @@ void odometry_update(const float wheelRpm[4], float yawDeg, uint32_t elapsedMs) 
     if (elapsedMs == 0) return;
     float dt = elapsedMs / 1000.0f;
 
-    // Wheel surface speed, m/s (already sign-normalized by ENCODER_DIR in motors.cpp
-    // so all 4 are directly comparable: + means "the way moveForward() drives it").
+    // Wheel surface speed in m/s, already sign-normalized by ENCODER_DIR (+ = forward).
     float v[4];
     for (uint8_t i = 0; i < 4; i++) {
         v[i] = (wheelRpm[i] / 60.0f) * TWO_PI * WHEEL_RADIUS_M;
     }
 
-    // Standard mecanum forward kinematics (body frame), derived from this rover's
-    // motor index order (0=back right, 1=back left, 2=front right, 3=front left)
-    // and verified against moveForward()/slideRight()'s commanded sign patterns.
+    // Mecanum forward kinematics, body frame (wheel order: 0=FL, 1=FR, 2=BL, 3=BR).
     float vxBody = (v[0] + v[1] + v[2] + v[3]) / 4.0f;        // forward
     float vyBody = (v[0] - v[1] - v[2] + v[3]) / 4.0f;        // lateral, + = right
 

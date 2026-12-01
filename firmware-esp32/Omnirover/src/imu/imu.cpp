@@ -40,7 +40,6 @@ static bool yawZeroed = false;
 static float yawOffsetDeg = 0.0f;
 
 bool init_IMU() {
-    // Shared I2C bus at 400kHz (Fast Mode)
     if (!I2C_IMU.begin(I2C_SDA_PIN, I2C_SCL_PIN, 400000)) {
         return false;
     }
@@ -104,10 +103,6 @@ IMU_Data get_IMU_Data() {
     return current_data;
 }
 
-void print_IMU_Data() {
-    Serial.printf(
-        "accel[%.2f, %.2f, %.2f] m/s^2  gyro[%.2f, %.2f, %.2f] rad/s  yaw=%.1fdeg\n",
-        current_data.accelX, current_data.accelY, current_data.accelZ,
-        current_data.gyroX, current_data.gyroY, current_data.gyroZ,
-        current_data.yaw);
+void imu_zeroYaw() {
+    yawZeroed = false;
 }
